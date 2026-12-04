@@ -128,6 +128,14 @@ carrier authorization → bootloader unlock on grizzly A7/C2. This is a scoped
 research result, not proof that a future vulnerability cannot exist. No scripts
 were installed/run and no phone actions were performed during this review.
 
+Candidate checked: **CVE-2025-36907 / A-418774137** is a heap overflow in the
+bootloader's `draw_surface_image()`. The [Google-assigned CVE record](https://github.com/CVEProject/cvelistV5/blob/main/cves/2025/36xxx/CVE-2025-36907.json)
+describes USB fastboot exploitation **after bootloader unlock**, so its published
+path cannot supply our initial unlock. The [September 2025 Pixel bulletin](https://source.android.com/docs/security/bulletin/pixel/2025-09-01)
+lists the fix at patch level 2025-09-05. Installed A7 has 2026-06-05 SPL and is
+expected to include it; the exact bootloader fix was not independently audited.
+No applicable locked-grizzly PoC was found and no device test was attempted.
+
 | Source | Evidence and applicability |
 |--------|----------------------------|
 | [Pixel 7 GhostLock research, article section 6](https://github.com/1998lixin/Root_panther-BP4A.251205.006/blob/main/ARTICLE.md) | Closest analogue: author reports temporary root on panther BP4A.251205.006 and a persistent device-side HAL flag change, but explicitly did not achieve permanent bootloader unlock because carrier authorization remained blocked. Its unsigned CarrierLock/owner-key suggestions are unfinished hypotheses, not successes. |
