@@ -14,6 +14,127 @@ using CVE-2026-43499 (GhostLock) + ReSukiSU/KernelSU LKM late-load.
 **Kernel:** `6.12.69-android16-6-gcdc3e5d4075f-ab15730085-4k`
 **KMI:** `android16-6.12`
 
+## Current investigation — backups first (2026-12-04)
+
+Live USB inspection found **CD1A.260618.001.A7**, fingerprint
+`google/grizzly/grizzly:17/CD1A.260618.001.A7/15768489:user/release-keys`,
+slot `_a`, and the **exact kernel above**. The target directory is named C2;
+that name does not establish which firmware is installed. The user clarified the installation command was
+`C:/platform-tools/adb.exe sideload ./grizzly-ota.zip` from platform-tools.
+That ZIP's metadata declares this exact A7 fingerprint and June 5 patch level;
+the installed split fingerprints are consistently A7. This confirms the selected
+OTA target, not every installed partition byte.
+
+Root is currently active (`uid=0`, `u:r:ksu:s0`); bootloader is locked with
+verified boot green. Both SIM slots report `NOT_READY`. Named getter diagnostics
+returned unrestricted carrier rules (empty lists, default 1, restriction status
+1), while OEM carrier permission and user/device permission are **both false**.
+This establishes the reported rules and separate OEM barrier, not working
+cellular service or persistence across reboot.
+
+Backup evidence: `backups/20261204T162730Z/manifest.json`, `verification.txt`, and
+`lock-diagnostics.txt`. Independently verified **55 artifacts / 1,286,279,379
+bytes**, including 31 partition images and six raw files with matching expected
+sizes and source-before/host/source-after SHA-256. Both live tar archives parse
+(14 and 103 members). Modem firmware A/B, userdata, super, and hardware-backed
+secrets were not backed up. The temporary diagnostics JAR was removed; checkout
+was verified FREE at 16:40:47 UTC. No reboot or modem/settings writes occurred.
+
+The local `images/grizzly-ota-cd1a.260618.001.c2.zip` is an **OTA**, not a fastboot
+factory-image bundle. Its metadata targets C2/15765200 with June 5 patch and
+timestamp 1782890869, earlier than A7's 1782930237. Do not assume recovery will
+accept that older timestamp. There is no current evidence that switching to C2
+would fix carrier OEM permission. Keep A7 while investigating. Separately,
+`C:/platform-tools/grizzly-ota2.zip` targets **December CP4A.261205.008.B2**, not
+C2; do not mistake it for the June image.
+
+Keep this root session: no reboot, update, flash, factory reset, rerun of the
+installer, carrier-rule write, or airplane-mode cycle while collecting backups.
+Check `/sdcard/agent-sharing.md` before device use; acquire and verify checkout,
+then check in even on failure. Stop at a lock screen.
+
+### Backup acceptance criteria
+
+Private evidence belongs under `/backups/` (gitignored), with an off-phone copy.
+Record commands, exit status, installed identity, kernel, slot, partition map,
+block sizes, mounts, and each source/host SHA-256. Stream binary output without
+PowerShell text conversion; verify byte counts against `blockdev --getsize64`.
+Never treat an empty or failed stream as a backup.
+
+Save both slots of boot/init_boot/vendor_boot/dtbo/vbmeta where present, raw
+package-restrictions state and oobconfig package/appops/data, plus device-specific
+modem configuration/calibration. On this phone `/vendor/etc/fstab.modem_data`
+identifies `protect_f`, `protect_s`, `nvdata`, and `nvram`; preserve that fstab and
+the actual map rather than assuming Qualcomm partition names. Also preserve
+identified persist/manufacturing/security-state partitions as documented by the
+collector. Mounted writable partitions are **live, non-atomic copies**: even a
+matching hash is not a guarantee of filesystem or cross-partition consistency.
+These are investigation backups, not a tested full-device restore or user-data
+backup; a factory image cannot replace device-specific state.
+
+### Open work
+
+- Compare saved boot hashes with the A7 OTA payload if byte-level provenance
+  is needed; preserve the current build meanwhile.
+- Separate root installation from carrier changes in sibling repository
+  `C:/git/Root-My-Pixel/app/src/main/kotlin/com/alex193a/rootmypixel/feature/install/InstallViewModel.kt:485`.
+  Read-only source inspection confirms an automatic transaction-151 write before
+  late-load; no airplane-mode cycle was found there. This differs from the old
+  guide; establish which APK matches the installed app before further claims.
+  No sibling source was changed in this round.
+- Investigate SIM `NOT_READY` through read-only radio/telephony diagnostics and
+  an explicit different-carrier SIM test with Wi-Fi off and cellular data. The
+  current unrestricted baseline gives no reason to blindly repeat a rule clear.
+  A reboot/persistence test needs specific user authorization because it loses
+  temporary root.
+- Check bootloader eligibility separately, after root-session tests and an
+  authorized reboot. Never flash patched boot images on a locked bootloader.
+
+### Read-only lock diagnostics
+
+The helper invokes the installed `ITelephony` and `IOemLockService` getters by
+name, prints their transaction metadata, and never invokes a setter. It accepts
+the no-argument and single-calling-package variants of `getAllowedCarriers`;
+other signatures fail explicitly. The OEM user permission is the framework's
+device-side permission; both it and carrier permission matter.
+
+Build with a JDK and Android SDK (PowerShell; output is gitignored):
+
+```powershell
+$env:JAVA_HOME = 'C:/Program Files/Eclipse Adoptium/jdk-17.0.16.8-hotspot'
+New-Item -ItemType Directory -Force build/diagnostics/classes,build/diagnostics/dex
+javac --release 8 -Xlint:all -Werror -d build/diagnostics/classes tools/LockDiagnostics.java
+& C:/Android/Sdk/build-tools/36.0.0/d8.bat --min-api 26 --lib C:/Android/Sdk/platforms/android-37.0/android.jar --output build/diagnostics/dex build/diagnostics/classes/LockDiagnostics.class
+jar cf build/diagnostics/lock-diagnostics.jar -C build/diagnostics/dex classes.dex
+```
+
+After acquiring checkout and completing backups, push the JAR to a unique
+`/data/local/tmp/` path, then execute as the already-root shell:
+
+```sh
+CLASSPATH=/data/local/tmp/lock-diagnostics.jar app_process /system/bin LockDiagnostics
+```
+
+Preserve stdout/stderr and exit status in private evidence. Exit 1 means a
+query failed or returned null; exit 0 means getters returned, not that either
+lock is cleared. The installed proxy supplies Parcel layout and transaction
+numbers; raw `service call phone 151/152` is not a substitute for mapping.
+
+Live A7 mapping verified: `setAllowedCarriers(CarrierRestrictionRules)` = 151;
+`getAllowedCarriers()` = 152 with **zero arguments**. OEM getters are transactions
+3 (carrier) and 5 (user). The helper uses named proxies rather than these numbers.
+JDK compilation with all lint warnings treated as errors, D8 conversion, and live
+execution all passed; diagnostics exited 0 with both false flags returned.
+
+Acquisition lesson: `adb exec-out` can mix remote stderr into binary stdout.
+Initial tar warnings corrupted the archive headers; recollecting with `tar -C /`
+and relative paths removed the warning, and archive parsing verified the result.
+Do not rely on a zero exit code alone for binary archive validation.
+
+References: [ITelephony](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/telephony/java/com/android/internal/telephony/ITelephony.aidl),
+[OEM-lock HAL](https://android.googlesource.com/platform/hardware/interfaces/+/refs/heads/main/oemlock/aidl/android/hardware/oemlock/IOemLock.aidl),
+[bootloader locking/unlocking](https://source.android.com/docs/core/architecture/bootloader/locking_unlocking).
+
 > ⚠ **DISABLE AUTO-UPDATE IMMEDIATELY.** CVE-2026-43499 was patched in the
 > **November 2026** Android security bulletin (patch level 2026-11-05). Any OTA
 > from November onward closes the vulnerability. The exploit works ONLY on builds
@@ -22,9 +143,10 @@ using CVE-2026-43499 (GhostLock) + ReSukiSU/KernelSU LKM late-load.
 > Settings → System → Software updates → Auto-update system → OFF
 > Also: Settings → System → Developer options → Automatic system updates → OFF
 >
-> The exploit payload is also build-specific. If the phone has been updated past
-> CD1A.260618.001.C2, the kernel offsets will not match and the exploit will fail.
-> A locked bootloader + AVB rollback protection makes downgrading impossible.
+> The exploit payload is kernel-specific. Compare the full installed kernel,
+> not just the target directory or build ID. A7 currently matches; compatibility
+> with another kernel must be established separately. Rollback protection may
+> block older firmware, including an OTA with an earlier build timestamp.
 
 ---
 
@@ -52,8 +174,9 @@ adb shell uname -r                          # expect: 6.12.69-android16-6-g...
 adb shell getprop ro.bootloader
 ```
 
-If `ro.build.display.id` is **not** `CD1A.260618.001.C2`, the payload will not work
-for this build. See "Build mismatch" below.
+Record both the build ID and the full kernel string. The current A7 installation
+has the target kernel despite the C2 target-directory name. Other build IDs
+require verification; do not infer compatibility from bootloader/baseband alone.
 
 ---
 
@@ -195,7 +318,9 @@ removes the LD_PRELOAD hook, and forces USB reconfiguration.
 ## Step 6 — Persistent root (requires bootloader unlock)
 
 > This step converts temporary root into permanent root that survives reboot.
-> Requires: an unlocked bootloader. See "Bootloader unlock path" below.
+> Requires: an actually unlocked bootloader and verified device-specific backups.
+> A successful exploit, SIM unlock, or settings/property write is insufficient.
+> Do not run `boot-patch --flash` while `ro.boot.flash.locked=1`.
 
 ```sh
 # 1. From root shell, patch the boot image in-place
@@ -221,23 +346,21 @@ be KMI-compatible (android16-6.12).
 
 ## Bootloader unlock path
 
-The bootloader must be unlocked to flash a patched boot image. On carrier-locked
-Pixels, this requires removing the carrier lock first.
+SIM restrictions and bootloader permission are separate. Query OEM-lock carrier
+and user/device permissions through the helper above. Writing
+`oem_unlock_allowed` settings/properties is not proof that either flag changed.
+The vendor HAL can require a carrier signature; root does not supply one.
+
+Only after backups, temporary-root tests, and specific reboot authorization:
 
 ```sh
-# 1. From root shell, enable OEM unlock and attempt carrier unlock
-adb shell 'echo "settings put global oem_unlock_allowed 1; setprop persist.sys.oem_unlock_allowed 1; service call phone 151 i32 1 i32 0 i32 0 i32 1 i32 0 i32 1 i32 0 i32 0 i32 0" | /data/local/tmp/ksud-pixel debug su'
-
-# 2. Reboot and check if OEM unlock toggle appeared in Developer Options
-adb reboot
-# Settings → System → Developer options → OEM unlocking (should now be visible/enabled)
-
-# 3. If OEM unlock is available, unlock the bootloader
 adb reboot bootloader
-fastboot flashing unlock
-# WARNING: This wipes all data on the device!
-# After unlock, re-setup and re-run the exploit, then do Step 6.
+fastboot flashing get_unlock_ability
+# 0: stop; persistent boot-image patching remains blocked.
+# 1: eligible for the normal unlock flow, but still locked until unlocked.
 ```
+
+`fastboot flashing unlock` erases device data and requires separate authorization.
 
 ---
 
@@ -251,8 +374,8 @@ fastboot flashing unlock
 6. Wait 30-120s for `[+] KernelSU LKM verified`
 7. `adb root` → "adbd is already running as root" (automated — the app bundles
    `libadbroot.so` and sets up adb_root automatically after KernelSU loads)
-8. The app also runs carrier unlock (RIL 151 + airplane mode NVRAM flush) automatically
-   during install. Check results in the app log.
+8. The local app source automatically writes carrier rules; the old guide's
+   airplane-cycle claim was not found there. Do not rerun it for diagnosis.
 9. For persistent root: unlock bootloader (Step 6), then `ksud boot-patch --flash`
    (currently blocked by carrier lock — see Bootloader unlock path)
 
@@ -270,9 +393,9 @@ fastboot flashing unlock
 | `su_compat` (traditional su) | NOT_SUPPORTED | LKM compile-time; use `ksud debug su` instead |
 | `adb_root` (kernel feature) | **Working** | `ksud feature set adb_root 1` + libadbroot.so at `/data/adb/ksu/lib/` |
 | SELinux | Enforcing | Exploit sets permissive during run only |
-| RIL 151 carrier unlock | Needs retest | Call succeeded; NVRAM flush was missing — now automated |
+| SIM unlock | Service unproven | Named getter reports unrestricted rules; SIM remains NOT_READY |
 | Persistent root | Requires BL unlock | `ksud boot-patch --flash` after bootloader unlock |
-| OEM/bootloader unlock | **Blocked** | Carrier crypto sig required (VendorLockAidl HAL + TEE) |
+| OEM/bootloader unlock | **Blocked** | Named getters return carrier=false and user=false |
 
 ### Using root from ADB shell
 
@@ -393,101 +516,47 @@ adb shell cmd appops set com.google.android.apps.work.oobconfig ACCESS_RESTRICTE
   Setup cache → disable background data → disable airplane mode
 - Requires the initial setup to be done offline (skip Wi-Fi, skip SIM)
 
-### Option B — RIL service call + oobconfig disable (requires temp root)
+### Option B — Carrier-rule investigation (requires temporary root)
 
-Full carrier unlock via direct RIL call + oobconfig package disable + airplane mode NVRAM
-flush. Based on vakxden/Carrier-Unlock-Pixel8a (confirmed working on Pixel 8a, two builds).
+The earlier guide copied Pixel 8a `service call phone 151/152` commands and
+claimed airplane mode ensured persistence. Those claims are not established on
+this grizzly installation. These numbers are Binder transaction IDs, not universal
+RIL commands. Do not replay them until the installed signatures and argument
+layout are verified; use the named read-only helper above for the baseline.
 
-**Three-part method:**
-1. Clear modem carrier restriction rules via `service call phone 151`
-2. Flush cleared rules to modem NVRAM via airplane mode cycle (without this, rules revert on reboot)
-3. Disable `com.google.android.apps.work.oobconfig` package via `package-restrictions.xml` patch
+Historical observation: a previous write returned `Parcel(00000000 00000000)`.
+That response alone does not establish that the intended method was called,
+that restrictions cleared, that the SIM registered, or that state persisted.
+A missing airplane cycle is a hypothesis to test, not a confirmed cause of
+`NOT_READY`. Local installer source performs the write automatically; its claimed
+airplane cycle was not found. Rerunning root changes modem state until separated.
 
-#### Part 1 — Query current carrier lock state
+Do not edit `package-restrictions.xml` or disable oobconfig before saving its
+original binary file, package data, PackageManager state and appops. On the live
+A7 baseline, `pm list packages -d` returned no oobconfig entry (not disabled),
+and its WAKE_LOCK appop was allow.
 
-```sh
-# Query carrier restriction rules (phone transaction 152)
-# This returns a Parcel with allowed/excluded carriers, default policy, and restriction status
-echo 'service call phone 152 s16 com.android.shell' | /data/local/tmp/ksud-pixel debug su
-```
-
-**Interpreting the result:** The raw Parcel output is hex words. Key fields (decoded):
-- `Restriction Status: 2 (RESTRICTED)` = carrier-locked
-- `Restriction Status: 1 (NOT_RESTRICTED)` = unlocked
-- `Policy Config Default Type: 0 (NOT_ALLOWED)` = default deny (locked)
-- `Policy Config Default Type: 1 (ALLOWED)` = default allow (unlocked)
-
-For readable output, use vakxden's parser (requires gawk on host):
-```sh
-adb shell "service call phone 152 s16 com.android.shell" | gawk '...'
-# Full parser: github.com/vakxden/Carrier-Unlock-Pixel8a/blob/main/tools/parse_carrier_lock.sh
-```
-
-#### Part 2 — Clear modem rules + NVRAM flush
+Read-only package checks:
 
 ```sh
-# Step 1: Clear carrier restriction rules
-echo 'service call phone 151 i32 1 i32 0 i32 0 i32 1 i32 0 i32 1 i32 0 i32 0 i32 0' | /data/local/tmp/ksud-pixel debug su
-
-# Step 2: Flush cleared rules to modem NVRAM via airplane mode (CRITICAL)
-# Without this, the modem keeps old rules in volatile memory and they revert on reboot.
-echo 'cmd connectivity airplane-mode enable; sleep 15; cmd connectivity airplane-mode disable; sleep 5' | /data/local/tmp/ksud-pixel debug su
-
-# Step 3: Query again to verify rules cleared
-echo 'service call phone 152 s16 com.android.shell' | /data/local/tmp/ksud-pixel debug su
+adb shell pm list packages -d --user 0 com.google.android.apps.work.oobconfig
+adb shell pm list packages -e --user 0 com.google.android.apps.work.oobconfig
+adb shell dumpsys package com.google.android.apps.work.oobconfig
+adb shell cmd appops get com.google.android.apps.work.oobconfig
 ```
 
-#### Part 3 — Disable oobconfig package (prevents re-lock)
+A plain `pm list packages` does not distinguish enabled from disabled packages.
+An empty disabled-only query does not mean the package is absent; compare the
+enabled query and package dump.
 
-The oobconfig package can re-apply carrier restrictions after reboot. Disabling it via
-`package-restrictions.xml` patch prevents this. Requires `abx2xml`/`xml2abx` (AOSP
-tools present on device) and `xmlstarlet` on host.
+After backups, mapping, and an explicit controlled change, record carrier rules
+before/after, then after an airplane cycle. Test a different-carrier SIM with
+Wi-Fi off, voice/SMS and cellular data. Persistence remains unproven until a
+separately authorized reboot and repeat test. Query OEM-lock permissions
+independently; successful SIM registration does not establish unlock eligibility.
 
-```sh
-# This is the full vakxden procedure — see their unlock_sim.sh for the scripted version.
-# Summary: pull package-restrictions.xml, patch oobconfig entry (inst=false, stopped=true,
-# nl=true), push back, reboot. The app install flow handles parts 1-2 automatically.
-```
-
-Ref: github.com/vakxden/Carrier-Unlock-Pixel8a
-
-**Pixel 11 Pro test result (2026-12-04):**
-- RIL 151 from ksud root shell: `Parcel(00000000 00000000)` — **returned success**
-- From app install flow (pre-lateload, permissive SELinux): also returned success
-- **Missing step identified:** The initial test did NOT include the airplane mode NVRAM
-  flush. The modem likely accepted the clear but kept the old rules in volatile memory,
-  which is why SIM stayed `NOT_READY`. The app install flow now includes the flush.
-- **Verdict: needs retest with airplane mode flush.** The RIL call itself succeeded;
-  the flush ensures the modem persists the cleared rules. Test with a different-carrier
-  SIM after the full 3-part procedure.
-
-**Verification commands (run after the procedure):**
-```sh
-# Check carrier restriction rules (should show NOT_RESTRICTED / ALLOWED)
-echo 'service call phone 152 s16 com.android.shell' | /data/local/tmp/ksud-pixel debug su
-
-# Check SIM state
-adb shell getprop gsm.sim.state           # expect: READY (not NOT_READY)
-adb shell getprop gsm.operator.alpha      # should show carrier name
-
-# Check OEM unlock availability
-adb shell settings get global oem_unlock_allowed
-adb shell getprop persist.sys.oem_unlock_allowed
-
-# Check if oobconfig is disabled (after part 3)
-adb shell pm list packages --user 0 com.google.android.apps.work.oobconfig
-# Empty = disabled/removed; "package:..." = still present
-
-# Ultimate test: insert a different-carrier SIM and check registration
-```
-
-**Caveats:**
-- Only confirmed on Pixel 8a (Tensor G3) — Pixel 11 Pro needs retest with NVRAM flush
-- Must run from root shell (`ksud debug su`) — SELinux blocks `/system/bin/service`
-  from kernel context after late-load restores enforcing
-- The app's install flow runs parts 1-2 automatically (pre-lateload, permissive SELinux)
-- Test carefully; wrong service call arguments could brick the modem config
-- The oobconfig disable (part 3) requires host-side `xmlstarlet` — not yet automated in app
+External hypothesis source: https://github.com/vakxden/Carrier-Unlock-Pixel8a
+Its reported results on another model are not grizzly verification.
 
 ### Option C — Wait for US Mobile carrier unlock
 
@@ -498,18 +567,9 @@ US Mobile Black Friday unlock policy (from Reddit r/USMobile, inconsistent suppo
 
 **If you bought on Nov 27 and activated promptly, carrier unlock arrives ~late January 2027.**
 
-### Summary
+### Next decision
 
-| Method | Pixel 11 confirmed? | Persistent? | Needs root? | Risk |
-|--------|---------------------|-------------|-------------|------|
-| oobconfig AppOps | No (yes on 6a/A17) | No (redo per reboot) | No (ADB) | Low |
-| RIL 151 + NVRAM flush | Needs retest | Yes (survived OTA on 8a) | Yes | Medium |
-| Full vakxden (RIL + oobconfig disable) | Needs retest | Yes | Yes | Medium |
-| US Mobile unlock | N/A | Yes | No | None |
-
-**Recommendation:** The app now automates RIL 151 + airplane mode NVRAM flush during
-install. Next test: run the app, then query with `service call phone 152` to check if
-restriction status changed. If it shows NOT_RESTRICTED, insert a different-carrier SIM
-to confirm. The oobconfig package disable (part 3) is not yet automated in the app but
-can be done manually via vakxden's script. Carrier unlock (~late Jan 2027) is still
-the zero-risk fallback.
+Preserve the current firmware and verified device-specific backups. Investigate
+SIM readiness and separate the app's automatic write before choosing another
+modem experiment. Carrier support remains a separate unlock route; the
+historical policy/timing above has not been reverified for this device/account.
