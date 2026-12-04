@@ -121,6 +121,52 @@ uses separate AVB CARRIER/DEVICE locks and an authorization token for carrier
 unlock. It is older HIDL/name 01, not an exact implementation match for this
 phone's AIDL/name 01.01; do not present it as a complete audit of the installed HAL.
 
+### Public root-to-bootloader research (reviewed 2026-12-04)
+
+No reviewed source demonstrates a reproducible temporary-root → protected OEM
+carrier authorization → bootloader unlock on grizzly A7/C2. This is a scoped
+research result, not proof that a future vulnerability cannot exist. No scripts
+were installed/run and no phone actions were performed during this review.
+
+| Source | Evidence and applicability |
+|--------|----------------------------|
+| [Pixel 7 GhostLock research, article section 6](https://github.com/1998lixin/Root_panther-BP4A.251205.006/blob/main/ARTICLE.md) | Closest analogue: author reports temporary root on panther BP4A.251205.006 and a persistent device-side HAL flag change, but explicitly did not achieve permanent bootloader unlock because carrier authorization remained blocked. Its unsigned CarrierLock/owner-key suggestions are unfinished hypotheses, not successes. |
+| [DirtyPipe Pixel 6 issue #1](https://github.com/polygraphene/DirtyPipe-Android/issues/1#issuecomment-1078930117) | A rooted Verizon Pixel 6 user asked the same question in 2022. Maintainer identified the signature-protected carrier setter; discussion does not demonstrate a root-only unlock. A separate commenter reports normal carrier-authorized Sprint/T-Mobile unlocking, not an exploit. |
+| [vakxden Pixel 8a SIM workflow](https://github.com/vakxden/Carrier-Unlock-Pixel8a/blob/main/scripts/unlock_sim.sh) | Clears modem rules, modifies oobconfig package state, cycles airplane mode, reboots and queries rules. No protected OEM carrier-token acquisition or bootloader unlock. Current profiles cover akita CP2A.260805.005 / CP3A.261005.005, not grizzly. |
+| [Android-SIM-Unlock](https://github.com/tomgly/Android-SIM-Unlock) and [issue #3](https://github.com/tomgly/Android-SIM-Unlock/issues/3#issuecomment-3308304643) | README explicitly excludes OEM/bootloader unlocking. Pixel 8a Android 16 commenter reports SIM use while OEM toggle remains grey. eSIM support is not guaranteed. |
+| [pixel-ksu-root](https://github.com/JingMatrix/pixel-ksu-root) / [Root-My-Pixel](https://github.com/alex193a/Root-My-Pixel) | Temporary runtime root with locked bootloader. Successful root/KernelSU loading is not a carrier-authorization bypass. |
+| [capntrips/OemLock](https://github.com/capntrips/OemLock) | Existing HAL-name/carrier/device diagnostic client, not an unlock exploit. |
+| [android-preprovision-escape](https://github.com/Majorjayyy1/android-preprovision-escape) | Setup escape / claimed SIM circumvention; author says bootloader stayed locked. Requires both setup flags 0. Pixel 11 Pro Fold entry establishes a setup-escape report, not grizzly OEM unlock. Our setup flags are already 1. |
+
+The [SecTrollz/OEM_Unlock script](https://github.com/SecTrollz/OEM_Unlock/blob/main/oem_unlock.js)
+was also inspected: its generated unlock-token function concatenates a timestamp
+and `Math.random()` text while changing response flags. That is not a valid
+cryptographic carrier authorization by itself; no applicable protected-flag
+transition or completed grizzly unlock was verified. A log saying a response was
+modified is not bootloader evidence.
+
+One concrete unresolved lead is the public [NOS AVB RPC schema](https://android.googlesource.com/platform/external/nos/host/generic/+/refs/heads/main/nugget/proto/nugget/app/avb/avb.proto):
+`CarrierLockRequest` has `locked`/`device_data`, whereas `CarrierUnlockRequest`
+uses a version/nonce/signature token. A schema lacking a signature field does not
+prove the secure implementation accepts an unlock in production. The public
+historical HAL routes unlocking through the token API; the corresponding secure
+RPC handler was not found/audited, and the installed AIDL 01.01 may differ.
+This is a static-analysis lead, not an executable verified bypass.
+
+Historical success exists on different hardware: [dePixel8 enabled unlocking on
+2016 Verizon Pixel/Pixel XL](https://www.droid-life.com/2016/10/28/sunshine-allows-verizon-pixel-bootloader-unlocking/).
+Do not extrapolate that old device-specific bypass to the current Citadel AIDL
+implementation. Likewise, do not infer a solution from a repo's untested ideas,
+an OEM toggle becoming clickable, or a device-side flag changing alone.
+
+For this phone, the supported path still needs accepted carrier authorization
+before user/device permission and the normal fastboot unlock flow. An alternative
+would need a separately demonstrated flaw in that authorization/bootloader/secure
+implementation; kernel root alone is not such a demonstration. Preserve the
+current root and backups. The useful remaining research is exact installed
+authorization/token validation and backend eligibility, not another blind modem
+rule clear or firmware switch. Do not execute speculative Citadel writes.
+
 ### Backup acceptance criteria
 
 Private evidence belongs under `/backups/` (gitignored), with an off-phone copy.
