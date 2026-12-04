@@ -137,17 +137,58 @@ adb shell /data/local/tmp/ksud-pixel debug info
 adb shell 'echo "id" | /data/local/tmp/ksud-pixel debug su'
 # Should output: uid=0(root) gid=0(root) groups=0(root) context=u:r:ksu:s0
 
-# 3. Enable adb root via resetprop (makes `adb root` work on production build)
-adb shell 'echo "/data/local/tmp/ksud-pixel resetprop ro.debuggable 1; /data/local/tmp/ksud-pixel resetprop ro.adb.secure 0; setprop service.adb.root 1; setprop ctl.restart adbd" | /data/local/tmp/ksud-pixel debug su'
-# Wait 5s, replug USB cable, then:
+# 3. Enable adb root via KSU adb_root feature + libadbroot.so
+# Build libadbroot.so from KernelSU source (manager/app/src/main/cpp/adbroot.cc):
+#   aarch64-linux-android35-clang++ -shared -fPIC -O2 -std=c++17 \
+#     -static-libstdc++ -ldl -Wl,-soname,libadbroot.so -fvisibility=hidden \
+#     -o libadbroot.so adbroot.cc
+# Push and install:
+adb push libadbroot.so /data/local/tmp/libadbroot.so
+adb shell 'echo "
+cp /data/local/tmp/libadbroot.so /data/adb/ksu/lib/libadbroot.so
+chmod 644 /data/adb/ksu/lib/libadbroot.so
+/data/local/tmp/ksud-pixel feature set adb_root 1
+" | /data/local/tmp/ksud-pixel debug su'
+
+# Restart adbd (WARNING: set up a watchdog first — see safety notes below)
+adb shell 'echo "setprop ctl.restart adbd" | /data/local/tmp/ksud-pixel debug su'
+# Wait 3-5s for reconnection:
 adb root
-# Should output: restarting adbd as root
+# Should output: adbd is already running as root
 
 # 4. Check ReSukiSU Manager shows "Working"
 # Open the Manager app — it should show:
 #   Working  [LKM]  [Jailbreak mode]
 #   Active Manager: UID: <uid> (ReSukiSU)
 ```
+
+### How libadbroot.so works
+
+The KSU kernel module's `adb_root` feature hooks adbd's `execve` syscall. When
+adbd starts, the kernel:
+1. Checks `/data/adb/ksu/lib/libadbroot.so` exists
+2. Injects `LD_PRELOAD=libadbroot.so` into adbd's environment
+3. Sets adbd's credentials to root at kernel level
+
+The library then hooks `__system_property_find` and `__system_property_read_callback`
+so adbd reads `service.adb.root=1`, and hooks `__android_log_is_debuggable()` to return 1.
+This prevents adbd from dropping privileges. It also no-ops `selinux_android_setcon`
+to prevent SELinux context transition, and cleans up `LD_PRELOAD`/`LD_LIBRARY_PATH`
+from the environment.
+
+### adbd restart safety
+
+Before restarting adbd, launch a detached root watchdog that will recover connectivity
+if adbd fails to come back:
+
+```sh
+adb shell 'echo "setsid sh -c \"/data/local/tmp/adb_watchdog_v2.sh\" </dev/null >/dev/null 2>/dev/null &" | /data/local/tmp/ksud-pixel debug su'
+# Wait 1s for watchdog to start, then trigger restart:
+adb shell 'echo "setprop ctl.restart adbd" | /data/local/tmp/ksud-pixel debug su'
+```
+
+The watchdog monitors for 45s. If adbd doesn't come back, it disables `adb_root`,
+removes the LD_PRELOAD hook, and forces USB reconfiguration.
 
 ---
 
@@ -208,12 +249,14 @@ fastboot flashing unlock
 4. Connect Wi-Fi (required for KASLR bypass)
 5. Open Root My Pixel, grant Shizuku, tap Install
 6. Wait 30-120s for `[+] KernelSU LKM verified`
-7. Run adb root setup:
+7. Build and install libadbroot.so (see Step 5 for build command):
    ```sh
-   adb shell 'echo "/data/local/tmp/ksud-pixel resetprop ro.debuggable 1; /data/local/tmp/ksud-pixel resetprop ro.adb.secure 0; setprop service.adb.root 1; setprop ctl.restart adbd" | /data/local/tmp/ksud-pixel debug su'
+   adb push libadbroot.so /data/local/tmp/libadbroot.so
+   adb shell 'echo "cp /data/local/tmp/libadbroot.so /data/adb/ksu/lib/libadbroot.so; chmod 644 /data/adb/ksu/lib/libadbroot.so; /data/local/tmp/ksud-pixel feature set adb_root 1; setprop ctl.restart adbd" | /data/local/tmp/ksud-pixel debug su'
    ```
-8. Replug USB, `adb root` → root shell available via standard `adb shell`
+8. Wait 3-5s, `adb root` → "adbd is already running as root"
 9. For persistent root: unlock bootloader (Step 6), then `ksud boot-patch --flash`
+   (currently blocked by carrier lock — see Bootloader unlock path)
 
 ---
 
@@ -224,13 +267,14 @@ fastboot flashing unlock
 | KernelSU LKM loaded | Working | Module loaded via `call_usermodehelper` |
 | ReSukiSU Manager | Working | Shows "Working", Active Manager set |
 | Root via `ksud debug su` | Working | uid=0(root) context=u:r:ksu:s0 |
-| adb root (resetprop) | Working | `ksud resetprop ro.debuggable 1` + adbd restart |
+| `adb root` / `adb shell` as root | **Working** | KSU `adb_root` feature + libadbroot.so LD_PRELOAD hook |
 | Root grant to apps | Working | Manager registered; apps request root normally |
 | `su_compat` (traditional su) | NOT_SUPPORTED | LKM compile-time; use `ksud debug su` instead |
-| `adb_root` (driver feature) | NOT_SUPPORTED | LKM compile-time; use resetprop workaround |
+| `adb_root` (kernel feature) | **Working** | `ksud feature set adb_root 1` + libadbroot.so at `/data/adb/ksu/lib/` |
 | SELinux | Enforcing | Exploit sets permissive during run only |
 | RIL 151 carrier unlock | Inconclusive | Returned success; SIM effect unverified |
 | Persistent root | Requires BL unlock | `ksud boot-patch --flash` after bootloader unlock |
+| OEM/bootloader unlock | **Blocked** | Carrier crypto sig required (VendorLockAidl HAL + TEE) |
 
 ### Using root from ADB shell
 
