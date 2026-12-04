@@ -95,15 +95,23 @@ adb install resukisu-manager.apk
 3. Grant Shizuku permission when prompted
 4. Tap **Install**
 
+> ⚠ **Wi-Fi MUST be connected before running the exploit.** The KASLR bypass
+> ("slide") uses TCP OOB on localhost. SELinux blocks loopback packets when no
+> network is active (`unlabeled` packet class denied for `shell` domain). Without
+> Wi-Fi, every slide attempt fails with `errno=111` (ECONNREFUSED) and the exploit
+> exhausts all retries. Confirmed 2026-12-04: 40+ slide failures on attempt 2/3,
+> all due to `avc: denied { send } tcontext=u:object_r:unlabeled:s0 tclass=packet`.
+
 The exploit flow:
 1. Payloads extracted to `/data/local/tmp/`
 2. GhostLock futex PI stack UAF → kernel R/W
-3. KASLR bypass via KernelSnitch
+3. KASLR bypass via TCP OOB slide (requires network — see warning above)
 4. Credential + SELinux patching → root
 5. `call_usermodehelper` spawns su daemon on Unix socket
-6. `ksud late-load --kmi android16-6.12` loads KernelSU module
+6. `ksud late-load --allow-shell --kmi android16-6.12` loads KernelSU module
 7. `ksud debug info` verification confirms active KernelSU (patched — see below)
 8. Manager signature verified and registered via `ksud kernel dynamic-manager set`
+9. RIL service call 151 attempted for carrier unlock
 
 The process takes 30-120 seconds. Watch the log for `[+] KernelSU LKM verified`.
 
