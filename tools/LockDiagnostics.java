@@ -75,6 +75,13 @@ public final class LockDiagnostics {
             Class<?> api = Class.forName("android.service.oemlock.IOemLockService");
             Class<?> stub = Class.forName("android.service.oemlock.IOemLockService$Stub");
             Object lock = service("oem_lock", stub);
+            try {
+                query(lock, api.getMethod("getLockName"));
+            } catch (NoSuchMethodException error) {
+                System.out.println("getLockName=UNKNOWN: " + error);
+            }
+            // Avoid isOemUnlockAllowed(): AOSP's combined getter also writes the
+            // persistent-data-block bit. The two individual getters only read.
             boolean success = true;
             for (String name : new String[] {
                     "isOemUnlockAllowedByCarrier", "isOemUnlockAllowedByUser"}) {

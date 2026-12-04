@@ -53,6 +53,74 @@ installer, carrier-rule write, or airplane-mode cycle while collecting backups.
 Check `/sdcard/agent-sharing.md` before device use; acquire and verify checkout,
 then check in even on failure. Stop at a lock screen.
 
+### SIM, setup notification, and OEM permissions (read-only follow-up)
+
+User confirmed **never activated / no carrier eSIM**. The current `NOT_READY`
+state is explained by the absence of an active cellular profile; it is not
+independent evidence of a carrier lock or setup failure. Telephony exposes one
+nonremovable built-in eUICC with two ports, empty ICCIDs, zero applications and
+no active subscriptions. `mUiccApplicationsEnabled=true`; the profile log says
+`NOT_READY because mUiccApplication is null`. Only disabled Bootstrap/Skylo
+profiles appear in the stored subscription records. Do not describe this as
+someone disabling UICC applications or assume a physical SIM slot is available.
+
+Evidence: `backups/20261204T170159Z-sim-investigation/` contains hashed device
+reports, the exact oobconfig APK and OEM HAL, and `lock-diagnostics.txt`.
+All 29 distinct manifest artifacts were independently rehashed without a
+mismatch. Checkout was verified FREE at 17:06:45 UTC, the temporary helper JAR
+was removed, and root/launcher state was preserved.
+`notifications.txt:230` identifies `com.google.android.setupwizard`, title
+"Finish setting up your device", text "Copy data from another device".
+`provisioning.txt:1` records `device_provisioned=1` and `user_setup_complete=1`.
+The reminder is a transfer/setup-personalization flow, not evidence that core
+setup is incomplete. No notification was canceled and no setup component was
+disabled or bypassed.
+
+The individual OEM getters still return carrier=false and user/device=false;
+`getLockName=01.01`. Vendor init/VINTF identify
+`/vendor/bin/hw/android.hardware.oemlock-service.citadel`. User 0 also has the
+base `no_oem_unlock` restriction, with no device-policy restrictions. Removing
+that base restriction would not by itself change either protected HAL flag.
+The user/device getter is a separate HAL permission, not the base user restriction.
+
+The installed oobconfig app (Device Setup, version 1.0.909815892) is distinct
+from SetupWizard. Its privileges, SIM-lock components and APK code establish
+participation in modem and OEM provisioning:
+
+- `oobconfig-smali/com/google/android/apps/work/oobconfig/DeviceRestrictionsTask.smali:831`
+  reads `DeviceProvisioningConfig.enableOemUnlockBlob_` and passes its bytes to
+  `OemLockManager.setOemUnlockAllowedByCarrier(true, blob)` at line 883.
+- `oobconfig-smali/com/google/android/apps/work/oobconfig/simlock/SimLockTask.smali:1771`
+  calls `setCarrierRestrictionRules`. The app can apply later configuration;
+  current unrestricted rules are not proof its backend considers this phone
+  permanently unlocked.
+- R8-merged cleanup code in
+  `oobconfig-smali/com/google/firebase/encoders/proto/ProtobufEncoder.smali:3774`
+  clears the legacy `no_oem_unlock` user restriction. This is code presence,
+  not evidence that this cleanup ran on the phone.
+
+Wi-Fi is enabled but disconnected, airplane mode is off, and there is no active
+default network. Oobconfig's scheduled network job is waiting for CONNECTIVITY;
+its UID is not netpolicy-blocked. No connection was changed or job forced.
+Thus the current state has not tested the app's online provisioning response.
+Disabling oobconfig could prevent its legitimate authorization update as well
+as any carrier-rule update; do not blanket-disable it to fix the transfer reminder.
+
+**Permanence is unproven.** No before/after carrier write was performed in these
+rounds, no carrier eSIM was tested, and no reboot/persistence test was run. The
+current modem-rule state could reflect previous installer actions or a state
+before carrier provisioning. Keep those possibilities separate from official
+carrier unlock eligibility.
+
+Public source context:
+[carrier-rule semantics](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/telephony/java/android/telephony/CarrierRestrictionRules.java),
+[framework OEM service](https://android.googlesource.com/platform/frameworks/base/+/master/services/core/java/com/android/server/oemlock/OemLockService.java),
+[vendor AIDL adapter](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/oemlock/VendorLockAidl.java).
+The [public historical Citadel code](https://android.googlesource.com/platform/external/nos/host/android/+/refs/heads/main/hals/oemlock/OemLock.cpp)
+uses separate AVB CARRIER/DEVICE locks and an authorization token for carrier
+unlock. It is older HIDL/name 01, not an exact implementation match for this
+phone's AIDL/name 01.01; do not present it as a complete audit of the installed HAL.
+
 ### Backup acceptance criteria
 
 Private evidence belongs under `/backups/` (gitignored), with an off-phone copy.
@@ -82,18 +150,21 @@ backup; a factory image cannot replace device-specific state.
   late-load; no airplane-mode cycle was found there. This differs from the old
   guide; establish which APK matches the installed app before further claims.
   No sibling source was changed in this round.
-- Investigate SIM `NOT_READY` through read-only radio/telephony diagnostics and
-  an explicit different-carrier SIM test with Wi-Fi off and cellular data. The
-  current unrestricted baseline gives no reason to blindly repeat a rule clear.
-  A reboot/persistence test needs specific user authorization because it loses
-  temporary root.
+- When the user chooses to activate a carrier eSIM/connect for provisioning,
+  capture the same carrier/OEM getter baseline before and after. No carrier eSIM
+  has ever been activated; installing one and sending provisioning requests were
+  not performed in this investigation. Online provisioning may change the rules.
+- After a usable eSIM exists, test a different carrier with Wi-Fi off, cellular
+  data and voice/SMS where supported; a separately authorized reboot is needed
+  to establish persistence. Preserve the current root session meanwhile.
 - Check bootloader eligibility separately, after root-session tests and an
   authorized reboot. Never flash patched boot images on a locked bootloader.
 
 ### Read-only lock diagnostics
 
 The helper invokes the installed `ITelephony` and `IOemLockService` getters by
-name, prints their transaction metadata, and never invokes a setter. It accepts
+name, reports the lock implementation name, prints transaction metadata, and
+never invokes a setter. It accepts
 the no-argument and single-calling-package variants of `getAllowedCarriers`;
 other signatures fail explicitly. The OEM user permission is the framework's
 device-side permission; both it and carrier permission matter.
@@ -124,7 +195,10 @@ Live A7 mapping verified: `setAllowedCarriers(CarrierRestrictionRules)` = 151;
 `getAllowedCarriers()` = 152 with **zero arguments**. OEM getters are transactions
 3 (carrier) and 5 (user). The helper uses named proxies rather than these numbers.
 JDK compilation with all lint warnings treated as errors, D8 conversion, and live
-execution all passed; diagnostics exited 0 with both false flags returned.
+execution all passed; diagnostics exited 0 with both false flags returned. Avoid
+adding the combined `isOemUnlockAllowed()` getter: AOSP synchronizes the
+persistent-data-block OEM bit inside that call. The individual getters used
+here do not invoke that synchronization.
 
 Acquisition lesson: `adb exec-out` can mix remote stderr into binary stdout.
 Initial tar warnings corrupted the archive headers; recollecting with `tar -C /`
@@ -393,7 +467,7 @@ fastboot flashing get_unlock_ability
 | `su_compat` (traditional su) | NOT_SUPPORTED | LKM compile-time; use `ksud debug su` instead |
 | `adb_root` (kernel feature) | **Working** | `ksud feature set adb_root 1` + libadbroot.so at `/data/adb/ksu/lib/` |
 | SELinux | Enforcing | Exploit sets permissive during run only |
-| SIM unlock | Service unproven | Named getter reports unrestricted rules; SIM remains NOT_READY |
+| SIM unlock | Permanence/service unproven | Rules unrestricted; no carrier eSIM activated, NOT_READY expected |
 | Persistent root | Requires BL unlock | `ksud boot-patch --flash` after bootloader unlock |
 | OEM/bootloader unlock | **Blocked** | Named getters return carrier=false and user=false |
 
