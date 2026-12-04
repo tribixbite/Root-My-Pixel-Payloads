@@ -11,9 +11,17 @@ untouched.
 **Kernel:** `6.12.69-android16-6-gcdc3e5d4075f-ab15730085-4k`
 **KMI:** `android16-6.12`
 
-> ⚠ The exploit payload is build-specific. If the phone has been updated past
-> CD1A.260618.001.C2, the offsets will not match and the exploit will fail or crash.
-> A locked bootloader + rollback protection makes downgrading unlikely.
+> ⚠ **DISABLE AUTO-UPDATE IMMEDIATELY.** CVE-2026-43499 was patched in the
+> **November 2026** Android security bulletin (patch level 2026-11-05). Any OTA
+> from November onward closes the vulnerability. The exploit works ONLY on builds
+> with the June–October patch level.
+>
+> Settings → System → Software updates → Auto-update system → OFF
+> Also: Settings → System → Developer options → Automatic system updates → OFF
+>
+> The exploit payload is also build-specific. If the phone has been updated past
+> CD1A.260618.001.C2, the kernel offsets will not match and the exploit will fail.
+> A locked bootloader + AVB rollback protection makes downgrading impossible.
 
 ---
 
@@ -145,8 +153,9 @@ If the phone is on a **newer** build (e.g. CP4A.261105.040 or CP4A.261205.008):
   5. Rebuild with `make TARGET=grizzly-<build>`
   6. The CVE itself may or may not be patched in the newer kernel
 
-**Check whether Google's December security bulletin patches CVE-2026-43499 before
-attempting to port the payload to a newer build.**
+**CVE-2026-43499 was patched in the November 2026 bulletin (2026-11-05 patch level).**
+Any build from November onward is immune. Only June–October builds remain exploitable.
+Porting the payload to a December build is pointless — the vulnerability is closed.
 
 ---
 
@@ -208,10 +217,64 @@ $NDK_CC -fPIE -pie -O2 -g0 -Wall -Wextra \
 - **Exploit:** https://github.com/NebuSec/CyberMeowfia (IonStack / GhostLock)
 - **KernelSU:** ReSukiSU (fork of KernelSU)
 
-## Option 3 — SIM-lock bypass (separate from root)
+## SIM-Lock Bypass Options (separate from root)
 
-The maintained Pixel Device Setup bypass restricts `com.google.android.apps.work.oobconfig`
-to prevent SIM-lock enforcement. It provides **SIM-lock bypass only** — not OEM/bootloader
-unlock.
+### Option A — oobconfig AppOps bypass (ADB only, no root needed)
 
-See research notes for current status and Pixel 11 compatibility.
+Restricts `com.google.android.apps.work.oobconfig` to prevent carrier lock enforcement.
+Confirmed working on Android 17 (Pixel 6a CP2A.260705.006); **untested on Pixel 11 Pro
+specifically** but targets the same package present on all Pixels.
+
+**Requires:** factory reset + offline initial setup (no SIM, no Wi-Fi during OOBE).
+
+```sh
+adb shell cmd appops set com.google.android.apps.work.oobconfig WAKE_LOCK deny
+adb shell cmd appops set com.google.android.apps.work.oobconfig RUN_IN_BACKGROUND deny
+adb shell cmd appops set com.google.android.apps.work.oobconfig RUN_ANY_IN_BACKGROUND deny
+adb shell cmd appops set com.google.android.apps.work.oobconfig START_FOREGROUND deny
+adb shell cmd appops set com.google.android.apps.work.oobconfig ACCESS_RESTRICTED_SETTINGS deny
+```
+
+**Caveats:**
+- Physical SIM only — eSIM does not reliably work
+- **Not persistent across reboots.** Each reboot: airplane mode → reboot → clear Device
+  Setup cache → disable background data → disable airplane mode
+- Requires the initial setup to be done offline (skip Wi-Fi, skip SIM)
+
+### Option B — RIL service call (requires temp root)
+
+A Pixel 8a user published a working carrier unlock via direct RIL call that **survived OTA**:
+
+```sh
+# ONLY under root shell — run via Root My Pixel's temp root
+su -c "service call phone 151 i32 1 i32 0 i32 0 i32 1 i32 0 i32 1 i32 0 i32 0 i32 0"
+```
+
+Ref: github.com/vakxden/Carrier-Unlock-Pixel8a
+
+**Caveats:**
+- Only confirmed on Pixel 8a (Tensor G3) — Pixel 11 Pro (Tensor G6) has different RIL
+  internals and may need different arguments
+- Requires temporary root from CVE-2026-43499
+- Test carefully; wrong service call arguments could brick the modem config
+
+### Option C — Wait for US Mobile carrier unlock
+
+US Mobile Black Friday unlock policy (from Reddit r/USMobile, inconsistent support answers):
+- **Activate within 15 days of purchase → unlock after 60 days of service**
+- Activate after 15 days → locked for 12 months from purchase date
+- No confirmed early-unlock exception exists
+
+**If you bought on Nov 27 and activated promptly, carrier unlock arrives ~late January 2027.**
+
+### Summary
+
+| Method | Pixel 11 confirmed? | Persistent? | Needs root? | Risk |
+|--------|---------------------|-------------|-------------|------|
+| oobconfig AppOps | No (yes on 6a/A17) | No (redo per reboot) | No (ADB) | Low |
+| RIL service call 151 | No (8a only) | Yes (survived OTA) | Yes | Medium |
+| US Mobile unlock | N/A | Yes | No | None |
+
+**Recommendation:** Try the oobconfig bypass first (zero risk, ADB-only). If persistent
+unlock is needed and you have temp root, attempt the service call 151 — but test carefully
+on this Tensor G6 device. Carrier unlock is the safest path if the 60-day window applies.
