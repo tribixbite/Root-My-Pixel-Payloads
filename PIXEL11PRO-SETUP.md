@@ -304,16 +304,26 @@ adb shell cmd appops set com.google.android.apps.work.oobconfig ACCESS_RESTRICTE
 A Pixel 8a user published a working carrier unlock via direct RIL call that **survived OTA**:
 
 ```sh
-# ONLY under root shell — run via Root My Pixel's temp root
-su -c "service call phone 151 i32 1 i32 0 i32 0 i32 1 i32 0 i32 1 i32 0 i32 0 i32 0"
+# Via ksud debug su (the working root shell)
+echo 'service call phone 151 i32 1 i32 0 i32 0 i32 1 i32 0 i32 1 i32 0 i32 0 i32 0' | /data/local/tmp/ksud-pixel debug su
 ```
 
 Ref: github.com/vakxden/Carrier-Unlock-Pixel8a
 
+**Pixel 11 Pro test result (2026-12-04):**
+- From ksud root shell: `Result: Parcel(00000000 00000000)` — **returned success**
+- From app install flow (kernel context, pre-lateload): also returned success (binder call
+  allowed under permissive SELinux)
+- SIM state: still `NOT_READY` after both calls + airplane toggle — unclear whether the
+  unlock took effect or the SIM needs reinsertion / reboot to reinitialize. The `service
+  call phone 150` (carrier restriction query) count changed from 35 to 36 entries.
+- **Verdict: inconclusive.** The call succeeded at the AIDL level but the practical
+  carrier unlock effect is unverified. Insert a different-carrier SIM to test.
+
 **Caveats:**
-- Only confirmed on Pixel 8a (Tensor G3) — Pixel 11 Pro (Tensor G6) has different RIL
-  internals and may need different arguments
-- Requires temporary root from CVE-2026-43499
+- Only confirmed on Pixel 8a (Tensor G3) — Pixel 11 Pro result above is inconclusive
+- Must use `ksud debug su` root shell, not the app's `runHelper` (SELinux blocks
+  `/system/bin/service` from kernel context after late-load restores enforcing)
 - Test carefully; wrong service call arguments could brick the modem config
 
 ### Option C — Wait for US Mobile carrier unlock
