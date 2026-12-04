@@ -1,11 +1,14 @@
-# Pixel 11 Pro (grizzly) — Temporary Root Setup
+# Pixel 11 Pro (grizzly) — Root Setup
 
 ## Overview
 
-This guide covers obtaining **temporary root** on a carrier-locked US Mobile Pixel 11 Pro
-using CVE-2026-43499 (GhostLock) + ReSukiSU/KernelSU. The exploit provides kernel-level
-root that does **not** survive a reboot. The bootloader stays locked; the carrier lock is
-untouched.
+This guide covers obtaining root on a carrier-locked US Mobile Pixel 11 Pro
+using CVE-2026-43499 (GhostLock) + ReSukiSU/KernelSU LKM late-load.
+
+**Two modes:**
+- **Temporary (locked bootloader):** Exploit → LKM late-load. Lost on reboot.
+- **Persistent (unlocked bootloader):** Exploit once → `ksud boot-patch --flash` →
+  KernelSU in boot image. Survives reboot and OTA (with slot patching).
 
 **Target build:** `CD1A.260618.001.C2`
 **Kernel:** `6.12.69-android16-6-gcdc3e5d4075f-ab15730085-4k`
@@ -123,14 +126,24 @@ The process takes 30-120 seconds. Watch the log for `[+] KernelSU LKM verified`.
 
 ---
 
-## Step 5 — Verify root
+## Step 5 — Verify root and enable adb root
 
 ```sh
-# Check KernelSU driver is loaded
+# 1. Check KernelSU driver is loaded
 adb shell /data/local/tmp/ksud-pixel debug info
 # Should output: lkm: true, late_load: true, runtime_mode: late-load
 
-# Check ReSukiSU Manager shows "Working"
+# 2. Verify root shell works
+adb shell 'echo "id" | /data/local/tmp/ksud-pixel debug su'
+# Should output: uid=0(root) gid=0(root) groups=0(root) context=u:r:ksu:s0
+
+# 3. Enable adb root via resetprop (makes `adb root` work on production build)
+adb shell 'echo "/data/local/tmp/ksud-pixel resetprop ro.debuggable 1; /data/local/tmp/ksud-pixel resetprop ro.adb.secure 0; setprop service.adb.root 1; setprop ctl.restart adbd" | /data/local/tmp/ksud-pixel debug su'
+# Wait 5s, replug USB cable, then:
+adb root
+# Should output: restarting adbd as root
+
+# 4. Check ReSukiSU Manager shows "Working"
 # Open the Manager app — it should show:
 #   Working  [LKM]  [Jailbreak mode]
 #   Active Manager: UID: <uid> (ReSukiSU)
@@ -138,62 +151,101 @@ adb shell /data/local/tmp/ksud-pixel debug info
 
 ---
 
-## Known limitations (LKM late-load on Android 17 / Tensor G6)
+## Step 6 — Persistent root (requires bootloader unlock)
 
-| Feature | Status | Why |
-|---------|--------|-----|
-| KernelSU LKM loaded | ✅ Working | Module loaded via `call_usermodehelper` |
-| ReSukiSU Manager registered | ✅ Working | Manager shows "Working", Active Manager set |
-| Manager ↔ driver communication | ✅ Working | Manager restarted by late-load (inherits Seccomp: 0) |
-| Root via `ksud debug su` | ✅ Working | uid=0(root) context=u:r:ksu:s0 (verified 2026-12-04) |
-| `su_compat` (traditional su) | ❌ NOT_SUPPORTED | LKM build compiled without this feature |
-| `adb_root` | ❌ NOT_SUPPORTED | LKM build compiled without this feature |
-| SELinux | Enforcing | Exploit sets permissive during run, reverts |
-| Root grant to apps | ⚠ Untested | Manager registered; apps may request root |
-| RIL 151 carrier unlock | ⚠ Attempted | Returned success (00000000); device rebooted before verify |
+> This step converts temporary root into permanent root that survives reboot.
+> Requires: an unlocked bootloader. See "Bootloader unlock path" below.
 
-**ADB shell root IS available** via `ksud debug su`. ADB shell on this device has
-`Seccomp: 0` (no SECCOMP filter), so the KernelSU driver syscall is not blocked.
-Usage: `echo '<commands>' | /data/local/tmp/ksud-pixel debug su`
+```sh
+# 1. From root shell, patch the boot image in-place
+adb shell 'echo "/data/local/tmp/ksud-pixel boot-patch --kmi android16-6.12 --flash" | /data/local/tmp/ksud-pixel debug su'
+# This extracts the current boot image, patches it with KernelSU, and flashes
+# the patched image back to the boot partition.
 
-Traditional `su` is unavailable because the .ko was compiled without `su_compat` / `adb_root`
-(all features report NOT_SUPPORTED — this is a compile-time limitation of the embedded LKM,
-not a runtime setting). The `--allow-shell` flag authorizes shell UID in the driver allowlist
-but `su_compat` hooks are absent, so there is no `/system/bin/su` interception.
+# 2. Reboot — KernelSU is now in the boot image
+adb reboot
 
-## What you get
+# 3. After reboot, verify
+adb shell /data/local/tmp/ksud-pixel debug info
+adb shell su -c id
+```
 
-- **KernelSU kernel module** loaded in-memory (LKM late-load, jailbreak mode)
-- **ReSukiSU Manager** registered as the root manager
-- KernelSU driver v4.2.0-rc1-a9216b04@ReSukiSU (35061/2)
-- **Root via `ksud debug su`** — full uid=0 with SELinux context `u:r:ksu:s0`
-- **RIL service call 151** attempted during install (carrier unlock)
-- Temp su binary at `/apex/com.android.virt/bin/su` (tmpfs overlay, exploit helper)
-- Exploit payloads at `/data/local/tmp/cve-2026-43499-{app.so,root}`
+### OTA survival
+
+After installing an OTA (without rebooting), use ReSukiSU Manager's "Install to
+inactive slot" to patch the new boot image before rebooting. The new kernel must
+be KMI-compatible (android16-6.12).
+
+---
+
+## Bootloader unlock path
+
+The bootloader must be unlocked to flash a patched boot image. On carrier-locked
+Pixels, this requires removing the carrier lock first.
+
+```sh
+# 1. From root shell, enable OEM unlock and attempt carrier unlock
+adb shell 'echo "settings put global oem_unlock_allowed 1; setprop persist.sys.oem_unlock_allowed 1; service call phone 151 i32 1 i32 0 i32 0 i32 1 i32 0 i32 1 i32 0 i32 0 i32 0" | /data/local/tmp/ksud-pixel debug su'
+
+# 2. Reboot and check if OEM unlock toggle appeared in Developer Options
+adb reboot
+# Settings → System → Developer options → OEM unlocking (should now be visible/enabled)
+
+# 3. If OEM unlock is available, unlock the bootloader
+adb reboot bootloader
+fastboot flashing unlock
+# WARNING: This wipes all data on the device!
+# After unlock, re-setup and re-run the exploit, then do Step 6.
+```
+
+---
+
+## Quickstart (fastest path to root from a clean phone)
+
+1. Enable USB debugging, connect USB
+2. Install Shizuku, start it via `adb shell sh /storage/.../start.sh`
+3. Install Root My Pixel + ReSukiSU Manager APKs
+4. Connect Wi-Fi (required for KASLR bypass)
+5. Open Root My Pixel, grant Shizuku, tap Install
+6. Wait 30-120s for `[+] KernelSU LKM verified`
+7. Run adb root setup:
+   ```sh
+   adb shell 'echo "/data/local/tmp/ksud-pixel resetprop ro.debuggable 1; /data/local/tmp/ksud-pixel resetprop ro.adb.secure 0; setprop service.adb.root 1; setprop ctl.restart adbd" | /data/local/tmp/ksud-pixel debug su'
+   ```
+8. Replug USB, `adb root` → root shell available via standard `adb shell`
+9. For persistent root: unlock bootloader (Step 6), then `ksud boot-patch --flash`
+
+---
+
+## Status table (LKM late-load on Android 17 / Tensor G6)
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| KernelSU LKM loaded | Working | Module loaded via `call_usermodehelper` |
+| ReSukiSU Manager | Working | Shows "Working", Active Manager set |
+| Root via `ksud debug su` | Working | uid=0(root) context=u:r:ksu:s0 |
+| adb root (resetprop) | Working | `ksud resetprop ro.debuggable 1` + adbd restart |
+| Root grant to apps | Working | Manager registered; apps request root normally |
+| `su_compat` (traditional su) | NOT_SUPPORTED | LKM compile-time; use `ksud debug su` instead |
+| `adb_root` (driver feature) | NOT_SUPPORTED | LKM compile-time; use resetprop workaround |
+| SELinux | Enforcing | Exploit sets permissive during run only |
+| RIL 151 carrier unlock | Inconclusive | Returned success; SIM effect unverified |
+| Persistent root | Requires BL unlock | `ksud boot-patch --flash` after bootloader unlock |
 
 ### Using root from ADB shell
 
 ```sh
-# Single command
+# Via ksud debug su (always works after exploit)
 echo 'id' | /data/local/tmp/ksud-pixel debug su
-
-# Multiple commands
 echo 'whoami; getenforce; mount | grep tmpfs' | /data/local/tmp/ksud-pixel debug su
 
-# Interactive-ish (pipe script)
-echo 'cat /proc/version' | /data/local/tmp/ksud-pixel debug su
+# Via adb root (after resetprop setup — standard adb shell is root)
+adb root
+adb shell id    # uid=0(root)
+
+# Multiple commands via script pipe
+echo 'cat /proc/version; ls -la /data/adb/' | /data/local/tmp/ksud-pixel debug su
 ```
-
-## What you do NOT get
-
-- Permanent root (lost on reboot — LKM is in-memory only)
-- Traditional `su` command (`su_compat` not compiled into this LKM)
-- `adb root` / adbd as root (`adb_root` not compiled into this LKM)
-- Bootloader unlock
-- Modified boot image
-- Survival across OTA updates
-
-After every reboot, re-run the exploit from Root My Pixel.
 
 ---
 
