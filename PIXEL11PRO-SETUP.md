@@ -137,32 +137,51 @@ adb shell /data/local/tmp/ksud-pixel debug info
 | KernelSU LKM loaded | ✅ Working | Module loaded via `call_usermodehelper` |
 | ReSukiSU Manager registered | ✅ Working | Manager shows "Working", Active Manager set |
 | Manager ↔ driver communication | ✅ Working | Manager restarted by late-load (inherits Seccomp: 0) |
-| `su` from ADB shell | ❌ Blocked | SECCOMP filter blocks KernelSU driver syscall |
-| `su_compat` (traditional su) | ❌ NOT_SUPPORTED | LKM build lacks this feature |
-| `adb_root` | ❌ NOT_SUPPORTED | LKM build lacks this feature |
+| Root via `ksud debug su` | ✅ Working | uid=0(root) context=u:r:ksu:s0 (verified 2026-12-04) |
+| `su_compat` (traditional su) | ❌ NOT_SUPPORTED | LKM build compiled without this feature |
+| `adb_root` | ❌ NOT_SUPPORTED | LKM build compiled without this feature |
 | SELinux | Enforcing | Exploit sets permissive during run, reverts |
 | Root grant to apps | ⚠ Untested | Manager registered; apps may request root |
+| RIL 151 carrier unlock | ⚠ Attempted | Returned success (00000000); device rebooted before verify |
 
-**ADB shell root is not available** in this configuration. The KernelSU driver uses a
-custom syscall that Android 17's SECCOMP policy blocks for all processes except those
-spawned from the exploit's kernel context (Seccomp: 0). The temp su daemon socket
-(`/data/local/tmp/temp_su.sock`) is also unavailable after the exploit completes.
+**ADB shell root IS available** via `ksud debug su`. ADB shell on this device has
+`Seccomp: 0` (no SECCOMP filter), so the KernelSU driver syscall is not blocked.
+Usage: `echo '<commands>' | /data/local/tmp/ksud-pixel debug su`
+
+Traditional `su` is unavailable because the .ko was compiled without `su_compat` / `adb_root`
+(all features report NOT_SUPPORTED — this is a compile-time limitation of the embedded LKM,
+not a runtime setting). The `--allow-shell` flag authorizes shell UID in the driver allowlist
+but `su_compat` hooks are absent, so there is no `/system/bin/su` interception.
 
 ## What you get
 
 - **KernelSU kernel module** loaded in-memory (LKM late-load, jailbreak mode)
 - **ReSukiSU Manager** registered as the root manager
 - KernelSU driver v4.2.0-rc1-a9216b04@ReSukiSU (35061/2)
+- **Root via `ksud debug su`** — full uid=0 with SELinux context `u:r:ksu:s0`
+- **RIL service call 151** attempted during install (carrier unlock)
 - Temp su binary at `/apex/com.android.virt/bin/su` (tmpfs overlay, exploit helper)
 - Exploit payloads at `/data/local/tmp/cve-2026-43499-{app.so,root}`
+
+### Using root from ADB shell
+
+```sh
+# Single command
+echo 'id' | /data/local/tmp/ksud-pixel debug su
+
+# Multiple commands
+echo 'whoami; getenforce; mount | grep tmpfs' | /data/local/tmp/ksud-pixel debug su
+
+# Interactive-ish (pipe script)
+echo 'cat /proc/version' | /data/local/tmp/ksud-pixel debug su
+```
 
 ## What you do NOT get
 
 - Permanent root (lost on reboot — LKM is in-memory only)
-- ADB shell root access (SECCOMP blocks the KernelSU syscall)
-- Traditional `su` command (su_compat not supported in this LKM build)
+- Traditional `su` command (`su_compat` not compiled into this LKM)
+- `adb root` / adbd as root (`adb_root` not compiled into this LKM)
 - Bootloader unlock
-- Carrier/SIM unlock
 - Modified boot image
 - Survival across OTA updates
 
