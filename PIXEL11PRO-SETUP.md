@@ -214,6 +214,80 @@ Named getters again reported unrestricted modem rules and OEM carrier/user
 false/false, with lock name 01.01. Checkout is FREE. No installer, exploit,
 restart or modem change was performed in this round.
 
+### Trace map: OEM-lock control and ADB root
+
+The two trees describe the A7 session captured in
+`backups/20261204T191245Z-handoff-baseline/`. **Observed** means measured on
+that phone. **Source** means a path identified in the installed APK or public
+Android code. The secure firmware and bootloader internals were not traced.
+
+```text
+OEM locking
+├── Carrier authorization [installed Device Setup APK]
+│   └── Provisioning configuration
+│       └── DeviceRestrictionsTask passes OEM authorization blob to OemLockManager
+│           └── system_server / OemLockService [framework]
+│               └── VendorLockAidl → IOemLock/default → Citadel service
+│                   └── Carrier permission = false [observed]
+├── User authorization [Android Settings / framework]
+│   └── Developer options → OEM unlocking
+│       └── Framework checks administrator, policy and carrier permission
+│           └── Citadel device-side permission = false [observed readback]
+├── Framework state [separate checks]
+│   ├── User 0 base restriction no_oem_unlock present [observed]
+│   ├── Device policy restrictions empty [observed]
+│   └── Combined OEM getter can sync the persistent data block [AOSP]
+│       └── Diagnostics use the two individual permission getters
+├── Bootloader [separate execution stage]
+│   ├── Running OS reports flash.locked=1 and verified boot green [observed]
+│   └── Normal unlock requires bootloader eligibility and physical confirmation
+│       └── Fastboot eligibility was not measured in this session
+└── SIM policy [separate service]
+    └── ITelephony.getAllowedCarriers() → unrestricted rules [observed]
+        └── No active carrier eSIM, so network service and persistence are untested
+```
+
+The carrier and user branches converge on the installed Citadel AIDL service,
+which reports lock name `01.01`. The AOSP adapter passes carrier authorization
+through to the vendor HAL and handles missing or invalid signatures. The
+installed APK shows where the blob is submitted. It does not show whether the
+backend will authorize this device or how the installed secure firmware validates
+that authorization. Neither the Setup Wizard transfer reminder nor Android
+root is part of the documented carrier authorization flow.
+
+[AOSP OEM-lock service](https://android.googlesource.com/platform/frameworks/base/+/master/services/core/java/com/android/server/oemlock/OemLockService.java) ·
+[Vendor AIDL adapter](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/oemlock/VendorLockAidl.java) ·
+[Android bootloader requirements](https://source.android.com/docs/core/architecture/bootloader/locking_unlocking)
+
+```text
+ADB root on the running Android system
+├── Workstation → USB ADB → device daemon (adbd)
+│   └── Shell child reports UID 0, context u:r:ksu:s0 [observed]
+├── Runtime support [observed]
+│   ├── KernelSU active, adb_root feature value 1
+│   ├── adbd PID 22202, parent PID 1, all four UID fields 0
+│   └── libadbroot.so present in adbd environment and mapped in daemon memory
+├── Privilege retention [implementation model]
+│   └── KernelSU supplies privileged daemon startup
+│       └── Loaded library affects adbd's startup privilege checks
+│           └── Exact startup sequence was not traced on this boot
+└── Handoff app automation [source review only]
+    ├── Bundles an ADB-root library and a restart watchdog
+    ├── Branch library differs from the installed library by size and SHA-256
+    └── Watchdog can mistake the old daemon for a successful restart
+        └── Fresh activation and recovery were not tested
+```
+
+The daemon UID, mapped library and feature value establish the current runtime
+state. They do not establish that the handoff APK created that state. The OEM
+permission readings stayed false while ADB was already root, so an ADB shell's
+UID is not a measure of bootloader eligibility.
+
+Local evidence: `lock-diagnostics.txt`, `adbd-state.txt`,
+`adb-root-feature.txt` and `branch-lib-comparison.txt` in the baseline folder.
+The installed APK and HAL trace evidence are in
+`backups/20261204T170159Z-sim-investigation/`.
+
 ### Open work
 
 - Compare saved boot hashes with the A7 OTA payload if byte-level provenance
