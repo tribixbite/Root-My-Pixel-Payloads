@@ -102,34 +102,65 @@ The exploit flow:
 4. Credential + SELinux patching → root
 5. `call_usermodehelper` spawns su daemon on Unix socket
 6. `ksud late-load --kmi android16-6.12` loads KernelSU module
-7. UAPI verification confirms active KernelSU
+7. `ksud debug info` verification confirms active KernelSU (patched — see below)
+8. Manager signature verified and registered via `ksud kernel dynamic-manager set`
 
-The process takes 30-120 seconds. Watch the log for `[+] KernelSU verified`.
+The process takes 30-120 seconds. Watch the log for `[+] KernelSU LKM verified`.
+
+> **SECCOMP fix (commit e3c2824):** The original `verifyKernelSuLoaded` calls
+> `NativeProbe.getKernelSuInfoNative()` which makes a custom syscall. Android 17's
+> SECCOMP policy (Tensor G6) kills the calling thread with SIGSYS (signal 31,
+> syscall 142) before `registerManager` runs. The patched app verifies via
+> `ksud debug info` through the temp root helper instead.
 
 ---
 
 ## Step 5 — Verify root
 
 ```sh
-adb shell su -c id
-# Should output: uid=0(root) gid=0(root) ...
-```
+# Check KernelSU driver is loaded
+adb shell /data/local/tmp/ksud-pixel debug info
+# Should output: lkm: true, late_load: true, runtime_mode: late-load
 
-Or install a root checker app.
+# Check ReSukiSU Manager shows "Working"
+# Open the Manager app — it should show:
+#   Working  [LKM]  [Jailbreak mode]
+#   Active Manager: UID: <uid> (ReSukiSU)
+```
 
 ---
 
+## Known limitations (LKM late-load on Android 17 / Tensor G6)
+
+| Feature | Status | Why |
+|---------|--------|-----|
+| KernelSU LKM loaded | ✅ Working | Module loaded via `call_usermodehelper` |
+| ReSukiSU Manager registered | ✅ Working | Manager shows "Working", Active Manager set |
+| Manager ↔ driver communication | ✅ Working | Manager restarted by late-load (inherits Seccomp: 0) |
+| `su` from ADB shell | ❌ Blocked | SECCOMP filter blocks KernelSU driver syscall |
+| `su_compat` (traditional su) | ❌ NOT_SUPPORTED | LKM build lacks this feature |
+| `adb_root` | ❌ NOT_SUPPORTED | LKM build lacks this feature |
+| SELinux | Enforcing | Exploit sets permissive during run, reverts |
+| Root grant to apps | ⚠ Untested | Manager registered; apps may request root |
+
+**ADB shell root is not available** in this configuration. The KernelSU driver uses a
+custom syscall that Android 17's SECCOMP policy blocks for all processes except those
+spawned from the exploit's kernel context (Seccomp: 0). The temp su daemon socket
+(`/data/local/tmp/temp_su.sock`) is also unavailable after the exploit completes.
+
 ## What you get
 
-- **Temporary root** via KernelSU (ReSukiSU)
-- Root grants managed through ReSukiSU Manager
-- SELinux set to permissive for the session
-- Root su binary at `/data/local/tmp/su`
-- Daemon socket at `/data/local/tmp/temp_su.sock`
+- **KernelSU kernel module** loaded in-memory (LKM late-load, jailbreak mode)
+- **ReSukiSU Manager** registered as the root manager
+- KernelSU driver v4.2.0-rc1-a9216b04@ReSukiSU (35061/2)
+- Temp su binary at `/apex/com.android.virt/bin/su` (tmpfs overlay, exploit helper)
+- Exploit payloads at `/data/local/tmp/cve-2026-43499-{app.so,root}`
 
 ## What you do NOT get
 
-- Permanent root (lost on reboot)
+- Permanent root (lost on reboot — LKM is in-memory only)
+- ADB shell root access (SECCOMP blocks the KernelSU syscall)
+- Traditional `su` command (su_compat not supported in this LKM build)
 - Bootloader unlock
 - Carrier/SIM unlock
 - Modified boot image
