@@ -194,16 +194,35 @@ matching hash is not a guarantee of filesystem or cross-partition consistency.
 These are investigation backups, not a tested full-device restore or user-data
 backup; a factory image cannot replace device-specific state.
 
+### Handoff baseline
+
+App handoff `638d5b8` lives in the sibling Root-My-Pixel repository on
+`worktree-pixel11-adbroot-automation`. Its C2 and SIM-readiness assumptions are
+superseded by the A7 and eSIM findings above. Its modem restart hypothesis was
+not verified on grizzly.
+
+The checkout at 19:12 UTC confirmed the same boot session, A7, and an already
+rooted adbd (PID 22202, UID 0, KSU context, feature value 1). The installed
+2,497,912-byte library differs from the 317,552-byte branch asset. This verifies
+the running setup only. Branch source review also found that the watchdog can
+exit on seeing the old adbd process, and a restart can be requested even when
+the watchdog was not armed.
+
+Evidence is in `backups/20261204T191245Z-handoff-baseline/`. All 16 manifest
+artifacts verified, including the installed APK, library and watchdog backup.
+Named getters again reported unrestricted modem rules and OEM carrier/user
+false/false, with lock name 01.01. Checkout is FREE. No installer, exploit,
+restart or modem change was performed in this round.
+
 ### Open work
 
 - Compare saved boot hashes with the A7 OTA payload if byte-level provenance
   is needed; preserve the current build meanwhile.
-- Separate root installation from carrier changes in sibling repository
-  `C:/git/Root-My-Pixel/app/src/main/kotlin/com/alex193a/rootmypixel/feature/install/InstallViewModel.kt:485`.
-  Read-only source inspection confirms an automatic transaction-151 write before
-  late-load; no airplane-mode cycle was found there. This differs from the old
-  guide; establish which APK matches the installed app before further claims.
-  No sibling source was changed in this round.
+- The isolated app branch `codex/pixel11-handoff-testing` (commit `d9d0331`)
+  passed all 28 debug unit tests and removes the automatic
+  carrier write and airplane-mode cycle introduced in the handoff branch.
+  Keep this change separate from modem and OEM provisioning. The original
+  worktree remains checked out on its original branch.
 - When the user chooses to activate a carrier eSIM/connect for provisioning,
   capture the same carrier/OEM getter baseline before and after. No carrier eSIM
   has ever been activated; installing one and sending provisioning requests were
