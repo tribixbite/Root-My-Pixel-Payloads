@@ -249,12 +249,10 @@ fastboot flashing unlock
 4. Connect Wi-Fi (required for KASLR bypass)
 5. Open Root My Pixel, grant Shizuku, tap Install
 6. Wait 30-120s for `[+] KernelSU LKM verified`
-7. Build and install libadbroot.so (see Step 5 for build command):
-   ```sh
-   adb push libadbroot.so /data/local/tmp/libadbroot.so
-   adb shell 'echo "cp /data/local/tmp/libadbroot.so /data/adb/ksu/lib/libadbroot.so; chmod 644 /data/adb/ksu/lib/libadbroot.so; /data/local/tmp/ksud-pixel feature set adb_root 1; setprop ctl.restart adbd" | /data/local/tmp/ksud-pixel debug su'
-   ```
-8. Wait 3-5s, `adb root` → "adbd is already running as root"
+7. `adb root` → "adbd is already running as root" (automated — the app bundles
+   `libadbroot.so` and sets up adb_root automatically after KernelSU loads)
+8. The app also runs carrier unlock (RIL 151 + airplane mode NVRAM flush) automatically
+   during install. Check results in the app log.
 9. For persistent root: unlock bootloader (Step 6), then `ksud boot-patch --flash`
    (currently blocked by carrier lock — see Bootloader unlock path)
 
@@ -272,7 +270,7 @@ fastboot flashing unlock
 | `su_compat` (traditional su) | NOT_SUPPORTED | LKM compile-time; use `ksud debug su` instead |
 | `adb_root` (kernel feature) | **Working** | `ksud feature set adb_root 1` + libadbroot.so at `/data/adb/ksu/lib/` |
 | SELinux | Enforcing | Exploit sets permissive during run only |
-| RIL 151 carrier unlock | Inconclusive | Returned success; SIM effect unverified |
+| RIL 151 carrier unlock | Needs retest | Call succeeded; NVRAM flush was missing — now automated |
 | Persistent root | Requires BL unlock | `ksud boot-patch --flash` after bootloader unlock |
 | OEM/bootloader unlock | **Blocked** | Carrier crypto sig required (VendorLockAidl HAL + TEE) |
 
@@ -395,32 +393,101 @@ adb shell cmd appops set com.google.android.apps.work.oobconfig ACCESS_RESTRICTE
   Setup cache → disable background data → disable airplane mode
 - Requires the initial setup to be done offline (skip Wi-Fi, skip SIM)
 
-### Option B — RIL service call (requires temp root)
+### Option B — RIL service call + oobconfig disable (requires temp root)
 
-A Pixel 8a user published a working carrier unlock via direct RIL call that **survived OTA**:
+Full carrier unlock via direct RIL call + oobconfig package disable + airplane mode NVRAM
+flush. Based on vakxden/Carrier-Unlock-Pixel8a (confirmed working on Pixel 8a, two builds).
+
+**Three-part method:**
+1. Clear modem carrier restriction rules via `service call phone 151`
+2. Flush cleared rules to modem NVRAM via airplane mode cycle (without this, rules revert on reboot)
+3. Disable `com.google.android.apps.work.oobconfig` package via `package-restrictions.xml` patch
+
+#### Part 1 — Query current carrier lock state
 
 ```sh
-# Via ksud debug su (the working root shell)
+# Query carrier restriction rules (phone transaction 152)
+# This returns a Parcel with allowed/excluded carriers, default policy, and restriction status
+echo 'service call phone 152 s16 com.android.shell' | /data/local/tmp/ksud-pixel debug su
+```
+
+**Interpreting the result:** The raw Parcel output is hex words. Key fields (decoded):
+- `Restriction Status: 2 (RESTRICTED)` = carrier-locked
+- `Restriction Status: 1 (NOT_RESTRICTED)` = unlocked
+- `Policy Config Default Type: 0 (NOT_ALLOWED)` = default deny (locked)
+- `Policy Config Default Type: 1 (ALLOWED)` = default allow (unlocked)
+
+For readable output, use vakxden's parser (requires gawk on host):
+```sh
+adb shell "service call phone 152 s16 com.android.shell" | gawk '...'
+# Full parser: github.com/vakxden/Carrier-Unlock-Pixel8a/blob/main/tools/parse_carrier_lock.sh
+```
+
+#### Part 2 — Clear modem rules + NVRAM flush
+
+```sh
+# Step 1: Clear carrier restriction rules
 echo 'service call phone 151 i32 1 i32 0 i32 0 i32 1 i32 0 i32 1 i32 0 i32 0 i32 0' | /data/local/tmp/ksud-pixel debug su
+
+# Step 2: Flush cleared rules to modem NVRAM via airplane mode (CRITICAL)
+# Without this, the modem keeps old rules in volatile memory and they revert on reboot.
+echo 'cmd connectivity airplane-mode enable; sleep 15; cmd connectivity airplane-mode disable; sleep 5' | /data/local/tmp/ksud-pixel debug su
+
+# Step 3: Query again to verify rules cleared
+echo 'service call phone 152 s16 com.android.shell' | /data/local/tmp/ksud-pixel debug su
+```
+
+#### Part 3 — Disable oobconfig package (prevents re-lock)
+
+The oobconfig package can re-apply carrier restrictions after reboot. Disabling it via
+`package-restrictions.xml` patch prevents this. Requires `abx2xml`/`xml2abx` (AOSP
+tools present on device) and `xmlstarlet` on host.
+
+```sh
+# This is the full vakxden procedure — see their unlock_sim.sh for the scripted version.
+# Summary: pull package-restrictions.xml, patch oobconfig entry (inst=false, stopped=true,
+# nl=true), push back, reboot. The app install flow handles parts 1-2 automatically.
 ```
 
 Ref: github.com/vakxden/Carrier-Unlock-Pixel8a
 
 **Pixel 11 Pro test result (2026-12-04):**
-- From ksud root shell: `Result: Parcel(00000000 00000000)` — **returned success**
-- From app install flow (kernel context, pre-lateload): also returned success (binder call
-  allowed under permissive SELinux)
-- SIM state: still `NOT_READY` after both calls + airplane toggle — unclear whether the
-  unlock took effect or the SIM needs reinsertion / reboot to reinitialize. The `service
-  call phone 150` (carrier restriction query) count changed from 35 to 36 entries.
-- **Verdict: inconclusive.** The call succeeded at the AIDL level but the practical
-  carrier unlock effect is unverified. Insert a different-carrier SIM to test.
+- RIL 151 from ksud root shell: `Parcel(00000000 00000000)` — **returned success**
+- From app install flow (pre-lateload, permissive SELinux): also returned success
+- **Missing step identified:** The initial test did NOT include the airplane mode NVRAM
+  flush. The modem likely accepted the clear but kept the old rules in volatile memory,
+  which is why SIM stayed `NOT_READY`. The app install flow now includes the flush.
+- **Verdict: needs retest with airplane mode flush.** The RIL call itself succeeded;
+  the flush ensures the modem persists the cleared rules. Test with a different-carrier
+  SIM after the full 3-part procedure.
+
+**Verification commands (run after the procedure):**
+```sh
+# Check carrier restriction rules (should show NOT_RESTRICTED / ALLOWED)
+echo 'service call phone 152 s16 com.android.shell' | /data/local/tmp/ksud-pixel debug su
+
+# Check SIM state
+adb shell getprop gsm.sim.state           # expect: READY (not NOT_READY)
+adb shell getprop gsm.operator.alpha      # should show carrier name
+
+# Check OEM unlock availability
+adb shell settings get global oem_unlock_allowed
+adb shell getprop persist.sys.oem_unlock_allowed
+
+# Check if oobconfig is disabled (after part 3)
+adb shell pm list packages --user 0 com.google.android.apps.work.oobconfig
+# Empty = disabled/removed; "package:..." = still present
+
+# Ultimate test: insert a different-carrier SIM and check registration
+```
 
 **Caveats:**
-- Only confirmed on Pixel 8a (Tensor G3) — Pixel 11 Pro result above is inconclusive
-- Must use `ksud debug su` root shell, not the app's `runHelper` (SELinux blocks
-  `/system/bin/service` from kernel context after late-load restores enforcing)
+- Only confirmed on Pixel 8a (Tensor G3) — Pixel 11 Pro needs retest with NVRAM flush
+- Must run from root shell (`ksud debug su`) — SELinux blocks `/system/bin/service`
+  from kernel context after late-load restores enforcing
+- The app's install flow runs parts 1-2 automatically (pre-lateload, permissive SELinux)
 - Test carefully; wrong service call arguments could brick the modem config
+- The oobconfig disable (part 3) requires host-side `xmlstarlet` — not yet automated in app
 
 ### Option C — Wait for US Mobile carrier unlock
 
@@ -436,9 +503,13 @@ US Mobile Black Friday unlock policy (from Reddit r/USMobile, inconsistent suppo
 | Method | Pixel 11 confirmed? | Persistent? | Needs root? | Risk |
 |--------|---------------------|-------------|-------------|------|
 | oobconfig AppOps | No (yes on 6a/A17) | No (redo per reboot) | No (ADB) | Low |
-| RIL service call 151 | No (8a only) | Yes (survived OTA) | Yes | Medium |
+| RIL 151 + NVRAM flush | Needs retest | Yes (survived OTA on 8a) | Yes | Medium |
+| Full vakxden (RIL + oobconfig disable) | Needs retest | Yes | Yes | Medium |
 | US Mobile unlock | N/A | Yes | No | None |
 
-**Recommendation:** Try the oobconfig bypass first (zero risk, ADB-only). If persistent
-unlock is needed and you have temp root, attempt the service call 151 — but test carefully
-on this Tensor G6 device. Carrier unlock is the safest path if the 60-day window applies.
+**Recommendation:** The app now automates RIL 151 + airplane mode NVRAM flush during
+install. Next test: run the app, then query with `service call phone 152` to check if
+restriction status changed. If it shows NOT_RESTRICTED, insert a different-carrier SIM
+to confirm. The oobconfig package disable (part 3) is not yet automated in the app but
+can be done manually via vakxden's script. Carrier unlock (~late Jan 2027) is still
+the zero-risk fallback.
