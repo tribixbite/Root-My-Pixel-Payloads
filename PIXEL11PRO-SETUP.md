@@ -288,6 +288,30 @@ Local evidence: `lock-diagnostics.txt`, `adbd-state.txt`,
 The installed APK and HAL trace evidence are in
 `backups/20261204T170159Z-sim-investigation/`.
 
+### Resume after reboot
+
+The user rebooted after the last live baseline and reported that Android's
+device-to-device eSIM transfer said the carrier prevented the move. The
+previous unrestricted rules and OEM permission readings are pre-reboot
+evidence. The transfer message alone does not identify a SIM lock or prove
+that modem rules changed. Current root, rules, and OEM permissions are unknown.
+
+Wireless ADB pairing failed and the subsequent connection timed out. Resume
+over USB or use the current connection endpoint shown on the main Wireless
+debugging screen. Verify the target is grizzly and follow the device checkout
+rule before reading device state. Record the boot ID, build, SIM/subscription
+state, and whether the shell already has root. If the existing diagnostics are
+accessible, read the carrier rules and individual OEM permission getters again.
+If a getter is unavailable, record that rather than assuming a value.
+
+For a US Mobile line, use the carrier's
+[Change Device eSIM flow](https://www.usmobile.com/help/docs/managing-lines/transfer-phone-line).
+Keep the old profile until the new line works. If the carrier refuses to issue
+or install the profile, capture the error category and have the carrier verify
+destination eligibility. Keep pairing details, activation codes, and device
+identifiers out of Git. Evidence folders under `backups/` are local only and
+must be transferred separately if needed.
+
 ### Open work
 
 - Compare saved boot hashes with the A7 OTA payload if byte-level provenance
